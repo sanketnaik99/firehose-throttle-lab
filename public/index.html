@@ -1,0 +1,988 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Firehose Throttle Lab</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%23257de0'/%3E%3Cg fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M4.5 17a7.5 7.5 0 1 1 15 0'/%3E%3Cpath d='M12 17l4.2-5.2'/%3E%3C/g%3E%3Ccircle cx='12' cy='17' r='1.4' fill='%23fff'/%3E%3C/svg%3E">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<style>
+:root {
+    color-scheme: light;
+    --bg: #f6f6f4;
+    --surface-1: #ffffff;
+    --surface-2: #f0f0ee;
+    --border: #e2e2de;
+    --text-primary: #191919;
+    --text-secondary: #666666;
+    --grid: #ececea;
+    --accent: #257de0;
+    --series-1: #257de0;   /* accepted */
+    --series-2: #f47230;   /* throttled */
+    --series-3: #00b894;   /* other failures */
+    --critical: #dc3c3d;
+    --good: #0a8a1f;
+    --warning-ink: #9a6a00;
+}
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+        color-scheme: dark;
+        --bg: #111111;
+        --surface-1: #191919;
+        --surface-2: #222222;
+        --border: #2e2e2e;
+        --text-primary: #efefef;
+        --text-secondary: #9c9c9c;
+        --grid: #262626;
+        --accent: #338ced;
+        --series-1: #338ced;
+        --series-2: #e76624;
+        --series-3: #00a888;
+        --critical: #eb6263;
+        --good: #0aac23;
+        --warning-ink: #fbb315;
+    }
+}
+:root[data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #111111;
+    --surface-1: #191919;
+    --surface-2: #222222;
+    --border: #2e2e2e;
+    --text-primary: #efefef;
+    --text-secondary: #9c9c9c;
+    --grid: #262626;
+    --accent: #338ced;
+    --series-1: #338ced;
+    --series-2: #e76624;
+    --series-3: #00a888;
+    --critical: #eb6263;
+    --good: #0aac23;
+    --warning-ink: #fbb315;
+}
+
+* { box-sizing: border-box; }
+body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text-primary);
+    font: 14px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+header {
+    display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+    padding: 14px 20px; border-bottom: 1px solid var(--border); background: var(--surface-1);
+}
+header h1 { font-size: 16px; margin: 0; font-weight: 650; display: inline-flex; align-items: center; gap: 8px; }
+.logo {
+    width: 28px; height: 28px; flex: none; display: inline-grid; place-items: center;
+    border-radius: 7px; background: var(--accent); color: #ffffff;
+}
+.logo svg { width: 20px; height: 20px; }
+.badge {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 3px 9px; border-radius: 999px; font-size: 12px;
+    background: var(--surface-2); color: var(--text-secondary); border: 1px solid var(--border);
+}
+.badge .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-secondary); }
+.badge.live .dot { background: var(--good); }
+.badge.err { color: var(--critical); }
+.spacer { flex: 1; }
+
+.layout { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 16px; padding: 16px 20px 40px; }
+@media (max-width: 900px) { .layout { grid-template-columns: 1fr; padding: 12px 16px 40px; } }
+
+.panel {
+    background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px;
+}
+.panel + .panel { margin-top: 12px; }
+.panel h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--text-secondary); margin: 0 0 10px; font-weight: 600; }
+label.field { display: block; margin-bottom: 10px; font-size: 13px; }
+label.field > span { display: block; color: var(--text-secondary); font-size: 12px; margin-bottom: 3px; }
+.row { display: flex; gap: 8px; align-items: center; }
+.row > * { flex: 1; min-width: 0; }
+input[type=text], input[type=number], select {
+    width: 100%; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border);
+    background: var(--surface-2); color: var(--text-primary); font: inherit;
+}
+input[type=range] { width: 100%; accent-color: var(--accent); }
+.check { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; margin-bottom: 8px; }
+.check input { margin-top: 3px; accent-color: var(--accent); }
+.hint { color: var(--text-secondary); font-size: 12px; }
+button {
+    font: inherit; padding: 7px 12px; border-radius: 6px; border: 1px solid var(--border);
+    background: var(--surface-2); color: var(--text-primary); cursor: pointer;
+}
+button:hover { border-color: var(--text-secondary); }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+button.danger { background: var(--critical); border-color: var(--critical); color: #fff; font-weight: 600; }
+button:disabled { opacity: .5; cursor: not-allowed; }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+.chips button { padding: 3px 9px; font-size: 12px; border-radius: 999px; }
+.seg { display: flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.seg button { flex: 1; border: 0; border-radius: 0; background: var(--surface-2); }
+.seg button.on { background: var(--accent); color: #fff; }
+.rate-value { font-size: 28px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.rate-value small { font-size: 13px; color: var(--text-secondary); font-weight: 400; }
+.run-buttons { display: flex; gap: 8px; }
+.run-buttons button { flex: 1; padding: 10px; }
+.msg { margin-top: 8px; font-size: 12px; color: var(--critical); min-height: 1em; }
+.streaminfo { font-size: 12px; color: var(--text-secondary); margin-top: -4px; margin-bottom: 8px; word-break: break-all; }
+
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-bottom: 12px; }
+.tile { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+.tile .k { font-size: 12px; color: var(--text-secondary); }
+.tile .v { font-size: 22px; font-weight: 650; font-variant-numeric: tabular-nums; margin-top: 2px; }
+.tile .s { font-size: 12px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.tile.alert .v::before { content: "▲ "; font-size: 14px; color: var(--critical); }
+
+.chart-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 6px; }
+.chart-head h3 { font-size: 14px; margin: 0; font-weight: 600; }
+.legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--text-secondary); }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+.legend i.line { height: 2px; vertical-align: 3px; width: 14px; }
+.legend i.dash { height: 0; border-top: 2px dashed var(--text-secondary); vertical-align: 3px; width: 14px; border-radius: 0; }
+.chart-box { position: relative; height: 280px; }
+.chart-box.short { height: 180px; }
+
+table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+th, td { text-align: right; padding: 5px 8px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+th:first-child, td:first-child { text-align: left; }
+th { color: var(--text-secondary); font-weight: 500; }
+.table-wrap { overflow-x: auto; }
+td.hot { color: var(--critical); font-weight: 600; }
+
+.log { font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; max-height: 220px; overflow: auto; }
+.log div { padding: 2px 0; border-bottom: 1px solid var(--grid); }
+.log .error { color: var(--critical); }
+.log .warn { color: var(--warning-ink); }
+.log time { color: var(--text-secondary); margin-right: 8px; }
+
+details summary { cursor: pointer; color: var(--text-secondary); font-size: 13px; }
+details ul { margin: 8px 0 0; padding-left: 18px; color: var(--text-secondary); font-size: 13px; }
+details li { margin-bottom: 4px; }
+code { font-size: 12px; background: var(--surface-2); padding: 1px 4px; border-radius: 4px; }
+
+.cw-controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.cw-controls select { width: auto; }
+.cw-custom { display: inline-flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.cw-custom[hidden] { display: none; }
+.cw-custom input { width: auto; }
+#runsTable td button { padding: 2px 8px; font-size: 12px; }
+tr.current td { background: var(--surface-2); }
+body[data-unit="records"] .unit-bytes, body[data-unit="bytes"] .unit-records { display: none; }
+body[data-api="putRecord"] .batch-only { display: none; }
+</style>
+</head>
+<body>
+<header>
+    <h1>
+        <span class="logo" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4.5 17a7.5 7.5 0 1 1 15 0"/>
+                <path d="M12 17l4.2-5.2"/>
+                <circle cx="12" cy="17" r="1.4" fill="currentColor" stroke="none"/>
+                <path d="M6.8 11.6l1 .8M12 8.5v1.2M17.2 11.6l-1 .8"/>
+            </svg>
+        </span>
+        Firehose throttle lab
+    </h1>
+    <span class="badge" id="credBadge"><span class="dot"></span><span id="credText">credentials…</span></span>
+    <span class="badge" id="runBadge"><span class="dot"></span><span id="runText">idle</span></span>
+    <span class="spacer"></span>
+    <button id="themeBtn" title="Toggle theme">Theme</button>
+</header>
+
+<div class="layout">
+    <aside>
+        <section class="panel">
+            <h2>Target stream</h2>
+            <div class="row">
+                <label class="field"><span>Credentials</span>
+                    <select id="credentialSource" data-key="credentialSource">
+                        <option value="env">.env access keys</option>
+                        <option value="profile">AWS profile</option>
+                    </select>
+                </label>
+                <label class="field" id="profileField"><span>Profile</span><input type="text" id="profile" data-key="profile"></label>
+            </div>
+            <label class="field"><span>Region</span><input type="text" id="region" data-key="region"></label>
+            <label class="field"><span>Delivery stream</span>
+                <div class="row">
+                    <select id="streamName" data-key="streamName"><option value="">Load streams →</option></select>
+                    <button id="loadStreams" style="flex:0 0 auto">Load</button>
+                </div>
+            </label>
+            <div class="streaminfo" id="streamInfo"></div>
+            <label class="check"><input type="checkbox" id="allowProd" data-key="allowProd"> <span>Allow prod-looking stream names</span></label>
+            <div class="msg" id="streamMsg"></div>
+        </section>
+
+        <section class="panel">
+            <h2>API &amp; rate</h2>
+            <div class="seg" id="apiSeg">
+                <button data-api="putRecord">PutRecord</button>
+                <button data-api="putRecordBatch">PutRecordBatch</button>
+            </div>
+            <p class="hint" id="apiHint" style="margin:6px 0 10px"></p>
+            <div class="seg" id="unitSeg">
+                <button data-unit="records">Rate in records/s</button>
+                <button data-unit="bytes">Rate in MiB/s</button>
+            </div>
+            <div class="rate-value" style="margin-top:10px"><span id="rateLabel">–</span> <small id="rateUnitLabel">target</small></div>
+            <input type="range" id="rateSlider" aria-label="Target rate">
+            <div class="row" style="margin-top:6px">
+                <label class="field unit-records" style="margin:0"><span>Exact records/s</span><input type="number" id="targetRps" data-key="targetRps" step="10" min="1" max="3000"></label>
+                <label class="field unit-records" style="margin:0"><span>Quota line records/s</span><input type="number" id="quotaRps" data-key="quotaRps" step="50" min="1"></label>
+                <label class="field unit-bytes" style="margin:0"><span>Exact MiB/s</span><input type="number" id="targetMiBps" data-key="targetMiBps" step="0.05" min="0.01" max="50"></label>
+                <label class="field unit-bytes" style="margin:0"><span>Quota line MiB/s</span><input type="number" id="quotaMiBps" data-key="quotaMiBps" step="0.1" min="0.1"></label>
+            </div>
+            <div class="chips" id="presets"></div>
+            <p class="hint" style="margin:10px 0 8px">Changes apply live while a run is going.</p>
+            <label class="check"><input type="checkbox" id="rampEnabled" data-key="rampEnabled"> <span>Ramp instead of a fixed rate</span></label>
+            <div class="row" id="rampFields">
+                <label class="field unit-records"><span>From rec/s</span><input type="number" id="rampFromRps" data-key="rampFromRps" step="50"></label>
+                <label class="field unit-records"><span>To rec/s</span><input type="number" id="rampToRps" data-key="rampToRps" step="50"></label>
+                <label class="field unit-bytes"><span>From MiB/s</span><input type="number" id="rampFromMiBps" data-key="rampFromMiBps" step="0.1"></label>
+                <label class="field unit-bytes"><span>To MiB/s</span><input type="number" id="rampToMiBps" data-key="rampToMiBps" step="0.1"></label>
+                <label class="field"><span>Over (s)</span><input type="number" id="rampSeconds" data-key="rampSeconds" step="5"></label>
+            </div>
+        </section>
+
+        <section class="panel">
+            <h2>Pacing</h2>
+            <div class="seg" id="pacingSeg">
+                <button data-pacing="smooth">Smooth (token bucket)</button>
+                <button data-pacing="window">1 s window</button>
+            </div>
+            <p class="hint" id="pacingHint" style="margin:6px 0 10px"></p>
+            <label class="check unit-bytes"><input type="checkbox" id="chargeMinKiB" data-key="chargeMinKiB"> <span>Charge at least 1 KiB per record (plan §7)</span></label>
+            <div class="row">
+                <label class="field"><span>Record bytes</span><input type="number" id="recordBytes" data-key="recordBytes" step="10"></label>
+                <label class="field batch-only"><span>Records / call</span><input type="number" id="recordsPerCall" data-key="recordsPerCall" max="500"></label>
+            </div>
+            <div class="row">
+                <label class="field batch-only"><span>Flush ms</span><input type="number" id="flushMs" data-key="flushMs" step="10"></label>
+                <label class="field"><span>Max in-flight</span><input type="number" id="maxInFlight" data-key="maxInFlight"></label>
+            </div>
+            <div class="row">
+                <label class="field"><span>Payload</span>
+                    <select id="payload" data-key="payload">
+                        <option value="icehouse">Icehouse row</option>
+                        <option value="random">Random bytes</option>
+                    </select>
+                </label>
+                <label class="field"><span>Auto-stop after (s)</span><input type="number" id="maxDurationSec" data-key="maxDurationSec" step="10"></label>
+            </div>
+            <label class="check"><input type="checkbox" id="retryFailed" data-key="retryFailed"> <span>Resend failed records (spends the same budget, ahead of new data)</span></label>
+        </section>
+
+        <section class="panel">
+            <div class="run-buttons">
+                <button class="primary" id="startBtn">Start</button>
+                <button class="danger" id="stopBtn" disabled>Stop</button>
+            </div>
+            <div class="msg" id="runMsg"></div>
+        </section>
+    </aside>
+
+    <main>
+        <div class="tiles">
+            <div class="tile"><div class="k">Target now</div><div class="v" id="tTarget">–</div><div class="s" id="tTargetS">MiB/s</div></div>
+            <div class="tile"><div class="k">Sent (last 5 s)</div><div class="v" id="tSent">–</div><div class="s" id="tSentS">MiB/s</div></div>
+            <div class="tile"><div class="k">Accepted (last 5 s)</div><div class="v" id="tAccepted">–</div><div class="s" id="tAcceptedS">MiB/s</div></div>
+            <div class="tile" id="tThrottledTile"><div class="k">Throttled (last 5 s)</div><div class="v" id="tThrottled">–</div><div class="s" id="tThrottledS">of records</div></div>
+            <div class="tile"><div class="k">Put latency p95</div><div class="v" id="tLatency">–</div><div class="s" id="tLatencyS">ms</div></div>
+            <div class="tile"><div class="k">In flight</div><div class="v" id="tInFlight">–</div><div class="s" id="tInFlightS">calls</div></div>
+        </div>
+
+        <section class="panel">
+            <div class="chart-head">
+                <h3 id="liveTitle">Per second, by outcome</h3>
+                <div class="legend">
+                    <span><i style="background:var(--series-1)"></i>Accepted</span>
+                    <span><i style="background:var(--series-2)"></i>Throttled</span>
+                    <span><i style="background:var(--series-3)"></i>Other failures</span>
+                    <span><i class="line" style="background:var(--text-primary)"></i>Target</span>
+                    <span><i class="dash"></i>Quota</span>
+                </div>
+            </div>
+            <div class="chart-box"><canvas id="bytesChart" aria-label="Bytes per second by outcome"></canvas></div>
+        </section>
+
+        <section class="panel">
+            <div class="chart-head">
+                <h3>Share of records throttled</h3>
+                <span class="hint">per second, rejected ÷ sent</span>
+            </div>
+            <div class="chart-box short"><canvas id="shareChart" aria-label="Share of records throttled per second"></canvas></div>
+        </section>
+
+        <section class="panel">
+            <div class="chart-head">
+                <h3>Run totals</h3>
+                <span class="hint" id="runIdText"></span>
+            </div>
+            <div class="table-wrap"><table id="totalsTable"></table></div>
+        </section>
+
+        <section class="panel" id="cwPanel">
+            <div class="chart-head">
+                <h3>CloudWatch: accepted vs throttled</h3>
+                <div class="legend">
+                    <span><i style="background:var(--series-1)"></i>Accepted</span>
+                    <span><i style="background:var(--series-2)"></i><span id="cwThrLabel">Throttled (est.)</span></span>
+                    <span><i class="dash"></i><span id="cwLimitLabel">Byte limit</span></span>
+                </div>
+            </div>
+            <div class="cw-controls">
+                <select id="cwRange" aria-label="Timeframe">
+                    <option value="15">Last 15 min</option>
+                    <option value="30">Last 30 min</option>
+                    <option value="60">Last 1 h</option>
+                    <option value="180">Last 3 h</option>
+                    <option value="360">Last 6 h</option>
+                    <option value="720">Last 12 h</option>
+                    <option value="1440">Last 24 h</option>
+                    <option value="4320">Last 3 days</option>
+                    <option value="10080">Last 7 days</option>
+                    <option value="20160">Last 14 days</option>
+                    <option value="custom">Custom range</option>
+                </select>
+                <span id="cwCustom" class="cw-custom" hidden>
+                    <input type="datetime-local" id="cwFrom" aria-label="From">
+                    <span class="hint">to</span>
+                    <input type="datetime-local" id="cwTo" aria-label="To">
+                    <button id="cwApply">Apply</button>
+                </span>
+                <span class="spacer"></span>
+                <button id="cwRefresh">Refresh</button>
+            </div>
+            <p class="hint" id="cwHint" style="margin:6px 0 8px"></p>
+            <div class="chart-box"><canvas id="cwChart" aria-label="Accepted and throttled MiB/s from CloudWatch"></canvas></div>
+            <div class="msg" id="cwMsg"></div>
+            <details style="margin-top:8px">
+                <summary>Table view</summary>
+                <div class="table-wrap" style="margin-top:8px"><table id="cwTable"></table></div>
+            </details>
+        </section>
+
+        <section class="panel">
+            <div class="chart-head">
+                <h3>Past runs</h3>
+                <span class="hint">Saved to runs.json. View opens the run's window in the CloudWatch chart.</span>
+            </div>
+            <div class="table-wrap"><table id="runsTable"><tr><td class="hint">No saved runs yet. Runs are saved when they stop.</td></tr></table></div>
+        </section>
+
+        <section class="panel">
+            <h2>Event log</h2>
+            <div class="log" id="log"></div>
+        </section>
+
+        <section class="panel">
+            <details>
+                <summary>What to try (ties to icehouse-events-plan.md §7)</summary>
+                <ul>
+                    <li><b>PutRecord call limit:</b> PutRecord, ramp 200 → 3,000 records/s over 180 s. Each record is its own call, so throttling should start near the stream's <code>PutRequestsPerSecondLimit</code> (1,000/s), well before the byte limit.</li>
+                    <li><b>Same records, fewer calls:</b> repeat at 2,000 records/s with PutRecordBatch. 500 records per call is ~4 calls/s, so the call limit stops mattering.</li>
+                    <li><b>Find the edge:</b> ramp 0.5 → 3 MiB/s over 120 s. Throttling should start near the stream's <code>BytesPerSecondLimit</code> (1 MiB/s in us-east-2 unless raised).</li>
+                    <li><b>Is the quota a 1 s window or a smoothed bucket?</b> Hold 0.9 MiB/s with <i>Smooth</i>, then switch to <i>1 s window</i>. The window mode sends each second's budget at the start of the second, like the semaphores-ms budget.</li>
+                    <li><b>The 2× edge burst:</b> in window mode at 0.8 vs 0.5 MiB/s. The plan says 80% can briefly hit 160% of the quota; 50% shouldn't throttle.</li>
+                    <li><b>Retry amplification:</b> run at 1.2 MiB/s with <i>Resend failed records</i> on. Rejected bytes come back ahead of new data and accepted throughput stays capped.</li>
+                    <li><b>Calls/s limit:</b> 64-byte records, 1 record per call, 10 ms flush, max in-flight 200, target 0.1 MiB/s (~1,600 calls/s). Then turn the 1 KiB charge on: the same budget now allows only ~100 calls/s. If the in-flight tile shows the cap is reached, raise it.</li>
+                    <li>Every row has topic <code>firehose-throttle-test</code> and <code>resource_identifier</code> = the run id, so test rows are easy to find and delete in the lake.</li>
+                </ul>
+            </details>
+        </section>
+    </main>
+</div>
+
+<script>
+const $ = ( id ) => document.getElementById( id );
+const fmt = ( n, d = 2 ) => ( n == null || !Number.isFinite( n ) ? '–' : n.toFixed( d ) );
+const fmtInt = ( n ) => ( n == null ? '–' : Math.round( n ).toLocaleString() );
+const css = ( name ) => getComputedStyle( document.documentElement ).getPropertyValue( name ).trim();
+
+// ---------- theme ----------
+const THEME_KEY = 'firehose-lab-theme';
+try { const t = localStorage.getItem( THEME_KEY ); if ( t ) document.documentElement.dataset.theme = t; } catch {}
+$( 'themeBtn' ).onclick = () => {
+    const dark = document.documentElement.dataset.theme
+        ? document.documentElement.dataset.theme === 'dark'
+        : matchMedia( '(prefers-color-scheme: dark)' ).matches;
+    document.documentElement.dataset.theme = dark ? 'light' : 'dark';
+    try { localStorage.setItem( THEME_KEY, document.documentElement.dataset.theme ); } catch {}
+    restyleCharts();
+};
+matchMedia( '(prefers-color-scheme: dark)' ).addEventListener( 'change', () => restyleCharts() );
+
+// ---------- API ----------
+const api = async ( method, url, body ) => {
+    const res = await fetch( url, { method, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify( body ) : undefined } );
+    const json = await res.json().catch( () => ( { ok: false, error: `HTTP ${ res.status }` } ) );
+    if ( !res.ok || json.ok === false ) throw new Error( json.error || `HTTP ${ res.status }` );
+    return json;
+};
+
+let pushTimer = null;
+const pending = {};
+const pushConfig = ( patch ) => {
+    Object.assign( pending, patch );
+    clearTimeout( pushTimer );
+    pushTimer = setTimeout( async () => {
+        const body = { ...pending };
+        for ( const k of Object.keys( pending ) ) delete pending[ k ];
+        try { await api( 'POST', '/api/config', body ); } catch ( e ) { $( 'runMsg' ).textContent = e.message; }
+    }, 150 );
+};
+
+// ---------- form wiring ----------
+let config = null;
+const inputs = [ ...document.querySelectorAll( '[data-key]' ) ];
+
+const fillForm = ( cfg, force = false ) => {
+    for ( const el of inputs ) {
+        if ( !force && document.activeElement === el ) continue;
+        const v = cfg[ el.dataset.key ];
+        if ( el.type === 'checkbox' ) el.checked = Boolean( v );
+        else if ( el.tagName === 'SELECT' && el.id === 'streamName' ) {
+            if ( v && ![ ...el.options ].some( ( o ) => o.value === v ) ) el.add( new Option( v, v ) );
+            el.value = v || '';
+        } else el.value = v ?? '';
+    }
+    const byRecords = cfg.rateUnit === 'records';
+    document.body.dataset.unit = cfg.rateUnit;
+    document.body.dataset.api = cfg.api;
+    for ( const b of $( 'apiSeg' ).children ) b.classList.toggle( 'on', b.dataset.api === cfg.api );
+    for ( const b of $( 'unitSeg' ).children ) b.classList.toggle( 'on', b.dataset.unit === cfg.rateUnit );
+    $( 'apiHint' ).textContent = cfg.api === 'putRecord'
+        ? 'One record per call. Firehose allows 1,000 calls/s per stream (shared with PutRecordBatch), so expect throttling above ~1,000 records/s.'
+        : 'Up to 500 records / 4 MiB per call. Bytes are usually the binding limit.';
+    const slider = $( 'rateSlider' );
+    Object.assign( slider, byRecords ? { min: 10, max: 3000, step: 10 } : { min: 0.1, max: 10, step: 0.05 } );
+    slider.value = byRecords ? cfg.targetRps : cfg.targetMiBps;
+    $( 'rateLabel' ).textContent = byRecords ? fmtInt( cfg.targetRps ) : fmt( cfg.targetMiBps );
+    $( 'rateUnitLabel' ).textContent = byRecords ? `records/s target · ≈ ${ fmt( ( cfg.targetRps * cfg.recordBytes ) / 1048576 ) } MiB/s` : 'MiB/s target';
+    const presets = byRecords ? [ 250, 500, 900, 1000, 1200, 1500, 2000, 3000 ] : [ 0.5, 0.9, 1, 1.2, 1.5, 2, 3, 5 ];
+    if ( $( 'presets' ).dataset.unit !== cfg.rateUnit ) {
+        $( 'presets' ).dataset.unit = cfg.rateUnit;
+        $( 'presets' ).innerHTML = presets.map( ( r ) => `<button data-rate="${ r }">${ byRecords ? r.toLocaleString() : r }</button>` ).join( '' );
+    }
+    for ( const b of $( 'pacingSeg' ).children ) b.classList.toggle( 'on', b.dataset.pacing === cfg.pacing );
+    $( 'pacingHint' ).textContent = cfg.pacing === 'window'
+        ? 'Each second gets the full budget at once and spends it as fast as it can (like the semaphores-ms 1 s key).'
+        : 'Spreads bytes evenly through each second.';
+    $( 'profileField' ).style.display = cfg.credentialSource === 'profile' ? '' : 'none';
+    $( 'rampFields' ).style.opacity = cfg.rampEnabled ? 1 : .45;
+};
+
+for ( const el of inputs ) {
+    el.addEventListener( 'change', () => {
+        const v = el.type === 'checkbox' ? el.checked : el.type === 'number' ? Number( el.value ) : el.value;
+        config[ el.dataset.key ] = v;
+        pushConfig( { [ el.dataset.key ]: v } );
+        fillForm( config );
+        if ( el.dataset.key === 'streamName' ) { describeStream(); loadCloudwatch(); }
+        if ( [ 'credentialSource', 'profile', 'region' ].includes( el.dataset.key ) ) setTimeout( loadStreams, 300 );
+    } );
+}
+
+const setRate = ( r ) => {
+    const byRecords = config.rateUnit === 'records';
+    const key = byRecords ? 'targetRps' : 'targetMiBps';
+    r = byRecords ? Math.round( Math.max( 1, Math.min( 3000, Number( r ) ) ) ) : Math.max( 0.01, Math.min( 50, Number( r ) ) );
+    config[ key ] = r;
+    if ( config.rampEnabled ) { config.rampEnabled = false; pushConfig( { rampEnabled: false } ); }
+    pushConfig( { [ key ]: r } );
+    fillForm( config, true );
+};
+$( 'rateSlider' ).addEventListener( 'input', ( e ) => setRate( e.target.value ) );
+$( 'apiSeg' ).addEventListener( 'click', ( e ) => {
+    if ( !e.target.dataset.api ) return;
+    config.api = e.target.dataset.api;
+    pushConfig( { api: config.api } );
+    fillForm( config );
+} );
+$( 'unitSeg' ).addEventListener( 'click', ( e ) => {
+    if ( !e.target.dataset.unit ) return;
+    config.rateUnit = e.target.dataset.unit;
+    pushConfig( { rateUnit: config.rateUnit } );
+    fillForm( config );
+    if ( lastCw ) renderCloudwatch( lastCw );
+} );
+$( 'presets' ).addEventListener( 'click', ( e ) => { if ( e.target.dataset.rate ) setRate( e.target.dataset.rate ); } );
+$( 'pacingSeg' ).addEventListener( 'click', ( e ) => {
+    if ( !e.target.dataset.pacing ) return;
+    config.pacing = e.target.dataset.pacing;
+    pushConfig( { pacing: config.pacing } );
+    fillForm( config );
+} );
+
+$( 'startBtn' ).onclick = async () => {
+    $( 'runMsg' ).textContent = '';
+    clearTimeout( pushTimer );
+    if ( Object.keys( pending ).length ) { await api( 'POST', '/api/config', { ...pending } ).catch( () => {} ); }
+    try { await api( 'POST', '/api/start' ); } catch ( e ) { $( 'runMsg' ).textContent = e.message; }
+};
+$( 'stopBtn' ).onclick = () => api( 'POST', '/api/stop' ).catch( ( e ) => { $( 'runMsg' ).textContent = e.message; } );
+
+// ---------- streams ----------
+const loadStreams = async () => {
+    $( 'streamMsg' ).textContent = '';
+    try {
+        const { streams } = await api( 'GET', '/api/streams' );
+        const sel = $( 'streamName' );
+        const current = config.streamName;
+        sel.innerHTML = '';
+        sel.add( new Option( streams.length ? 'Choose a stream…' : 'No streams found', '' ) );
+        for ( const s of streams ) sel.add( new Option( s, s ) );
+        if ( current && !streams.includes( current ) ) sel.add( new Option( current, current ) );
+        sel.value = current || '';
+        if ( current ) describeStream();
+    } catch ( e ) { $( 'streamMsg' ).textContent = e.message; }
+};
+$( 'loadStreams' ).onclick = loadStreams;
+
+const describeStream = async () => {
+    $( 'streamInfo' ).textContent = '';
+    if ( !config.streamName ) return;
+    try {
+        const { stream: s } = await api( 'GET', `/api/describe?name=${ encodeURIComponent( config.streamName ) }` );
+        $( 'streamInfo' ).textContent = `${ s.status } · ${ s.type } · destination ${ s.destinationType }${ s.errorOutputPrefix ? ` · error prefix ${ s.errorOutputPrefix }` : '' }`;
+        if ( s.type !== 'DirectPut' ) $( 'streamMsg' ).textContent = `This stream's source is ${ s.type }; PutRecordBatch only works on DirectPut streams.`;
+    } catch ( e ) { $( 'streamMsg' ).textContent = e.message; }
+};
+
+// ---------- charts ----------
+Chart.defaults.font.family = getComputedStyle( document.body ).fontFamily;
+Chart.defaults.font.size = 11;
+Chart.defaults.animation = false;
+
+const WINDOW_SECONDS = 300;
+
+const tooltipBase = () => ( {
+    backgroundColor: css( '--surface-1' ), borderColor: css( '--border' ), borderWidth: 1,
+    titleColor: css( '--text-primary' ), bodyColor: css( '--text-primary' ), padding: 8, boxPadding: 4,
+} );
+
+const axisStyle = ( title ) => ( {
+    grid: { color: css( '--grid' ), drawTicks: false }, border: { display: false },
+    ticks: { color: css( '--text-secondary' ), padding: 6 },
+    title: { display: Boolean( title ), text: title, color: css( '--text-secondary' ) },
+} );
+
+let lastSeconds = [];
+let liveUnit = 'bytes';
+// dataset key -> [ field in records mode, field in bytes mode ]; the key also picks the color
+const LIVE_FIELDS = {
+    acceptedMiBps: [ 'acceptedRecords', 'acceptedMiBps' ]
+    , throttledMiBps: [ 'throttledRecords', 'throttledMiBps' ]
+    , otherFailedMiBps: [ 'otherFailedRecords', 'otherFailedMiBps' ]
+    , targetMiBps: [ 'targetRps', 'targetMiBps' ]
+};
+const unitText = () => ( liveUnit === 'records' ? 'records/s' : 'MiB/s' );
+
+const bytesChart = new Chart( $( 'bytesChart' ), {
+    type: 'bar',
+    data: { labels: [], datasets: [
+        { label: 'Accepted', key: 'acceptedMiBps', stack: 's', borderRadius: 2, borderSkipped: 'start', categoryPercentage: 1, barPercentage: .9 },
+        { label: 'Throttled', key: 'throttledMiBps', stack: 's', borderRadius: 2, borderSkipped: 'start', categoryPercentage: 1, barPercentage: .9 },
+        { label: 'Other failures', key: 'otherFailedMiBps', stack: 's', borderRadius: 2, borderSkipped: 'start', categoryPercentage: 1, barPercentage: .9 },
+        { label: 'Target', key: 'targetMiBps', type: 'line', borderWidth: 2, pointRadius: 0, stepped: true },
+        { label: 'Quota', key: 'quota', type: 'line', borderWidth: 1.5, borderDash: [ 6, 4 ], pointRadius: 0 },
+    ] },
+    options: {
+        responsive: true, maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        plugins: {
+            legend: { display: false },
+            tooltip: { callbacks: {
+                title: ( items ) => `t + ${ items[ 0 ].label } s`,
+                label: ( ctx ) => ` ${ ctx.dataset.label }: ${ liveUnit === 'records' ? fmtInt( ctx.parsed.y ) : fmt( ctx.parsed.y, 3 ) } ${ unitText() }`,
+                afterBody: ( items ) => {
+                    const s = lastSeconds[ items[ 0 ].dataIndex ];
+                    if ( !s ) return [];
+                    const lines = [
+                        `Calls: ${ fmtInt( s.calls ) } (${ fmtInt( s.callErrors ) } failed whole)`,
+                        `Records: ${ fmtInt( s.acceptedRecords ) } ok / ${ fmtInt( s.throttledRecords ) } throttled`,
+                        `Bytes: ${ fmt( s.acceptedMiBps, 3 ) } MiB/s accepted of ${ fmt( s.sentMiBps, 3 ) } sent`,
+                    ];
+                    if ( s.p95 != null ) lines.push( `Latency p50/p95: ${ s.p50 }/${ s.p95 } ms` );
+                    if ( s.retriedRecords ) lines.push( `Resent records: ${ s.retriedRecords }` );
+                    const errs = { ...s.recordErrorsByCode, ...s.callErrorsByName };
+                    for ( const [ k, v ] of Object.entries( errs ) ) lines.push( `${ k }: ${ v }` );
+                    if ( s.capBlocked ) lines.push( 'In-flight cap reached' );
+                    return lines;
+                },
+            } },
+        },
+        scales: { x: { ...axisStyle( 'seconds since start' ), stacked: true }, y: { ...axisStyle( 'MiB/s' ), stacked: true, beginAtZero: true } },
+    },
+} );
+
+const shareChart = new Chart( $( 'shareChart' ), {
+    type: 'line',
+    data: { labels: [], datasets: [ { label: 'Throttled share', key: 'share', borderWidth: 2, pointRadius: 0, pointHoverRadius: 4, fill: false, tension: 0 } ] },
+    options: {
+        responsive: true, maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        plugins: { legend: { display: false }, tooltip: { callbacks: {
+            title: ( items ) => `t + ${ items[ 0 ].label } s`,
+            label: ( ctx ) => ` Throttled: ${ fmt( ctx.parsed.y, 1 ) }% of records`,
+        } } },
+        scales: { x: axisStyle( 'seconds since start' ), y: { ...axisStyle( '%' ), min: 0, max: 100 } },
+    },
+} );
+
+let cwBuckets = [];
+const cwChart = new Chart( $( 'cwChart' ), {
+    type: 'bar',
+    data: { labels: [], datasets: [
+        { label: 'Accepted', key: 'acceptedMiBps', stack: 's', borderRadius: 2, borderSkipped: 'start', categoryPercentage: 1, barPercentage: .9 },
+        { label: 'Throttled (est.)', key: 'throttledMiBps', stack: 's', borderRadius: 2, borderSkipped: 'start', categoryPercentage: 1, barPercentage: .9 },
+        { label: 'Byte limit', key: 'quota', type: 'line', borderWidth: 1.5, borderDash: [ 6, 4 ], pointRadius: 0, stepped: true, spanGaps: true },
+    ] },
+    options: {
+        responsive: true, maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        plugins: {
+            legend: { display: false },
+            tooltip: { callbacks: {
+                title: ( items ) => cwBuckets[ items[ 0 ].dataIndex ]?.title || '',
+                label: ( ctx ) => ( ctx.parsed.y == null ? null : config?.rateUnit === 'records'
+                    ? ` ${ ctx.dataset.label }: ${ fmtInt( ctx.parsed.y ) } /s`
+                    : ` ${ ctx.dataset.label }: ${ fmt( ctx.parsed.y, 3 ) } MiB/s` ),
+                afterBody: ( items ) => {
+                    const b = cwBuckets[ items[ 0 ].dataIndex ];
+                    if ( !b ) return [];
+                    const lines = [
+                        `Throttled records: ${ fmtInt( b.thr ) }`,
+                        `Records/s: ${ fmtInt( b.inRecs / b.period ) } · put calls/s: ${ fmt( b.calls / b.period, 1 ) }`,
+                    ];
+                    lines.push( `Bytes: ${ fmt( b.acceptedMiBps, 3 ) } MiB/s accepted · byte limit ${ fmt( b.limitMiBps, 2 ) } MiB/s` );
+                    if ( b.callLimit != null ) lines.push( `Call limit: ${ fmtInt( b.callLimit ) }/s · record limit: ${ fmtInt( b.recordLimit ) }/s` );
+                    if ( b.thr && !b.inRecs && config.rateUnit !== 'records' ) lines.push( `Throttled MiB/s uses the configured ${ config.recordBytes } B record size` );
+                    for ( const r of b.runs ) lines.push( `Run ${ new Date( r.startedAt ).toLocaleTimeString() }: ${ runRateText( r ) }` );
+                    return lines;
+                },
+            } },
+        },
+        scales: { x: { ...axisStyle( '' ), stacked: true, ticks: { autoSkip: true, maxRotation: 0 } }, y: { ...axisStyle( 'MiB/s' ), stacked: true, beginAtZero: true } },
+    },
+} );
+
+function restyleCharts () {
+    const colors = {
+        acceptedMiBps: css( '--series-1' ), throttledMiBps: css( '--series-2' ), otherFailedMiBps: css( '--series-3' ),
+        targetMiBps: css( '--text-primary' ), quota: css( '--text-secondary' ), share: css( '--series-2' ),
+    };
+    for ( const chart of [ bytesChart, shareChart, cwChart ] ) {
+        for ( const ds of chart.data.datasets ) {
+            ds.backgroundColor = colors[ ds.key ];
+            ds.borderColor = ds.type === 'line' || chart === shareChart ? colors[ ds.key ] : css( '--surface-1' );
+            if ( chart !== shareChart && !ds.type ) ds.borderWidth = { top: 0, left: 1, right: 1, bottom: 0 };
+        }
+        chart.options.plugins.tooltip = { ...chart.options.plugins.tooltip, ...tooltipBase() };
+        for ( const axis of Object.values( chart.options.scales ) ) {
+            axis.grid.color = css( '--grid' );
+            axis.ticks.color = css( '--text-secondary' );
+            if ( axis.title ) axis.title.color = css( '--text-secondary' );
+        }
+        chart.update();
+    }
+}
+restyleCharts();
+
+const renderCharts = ( snap ) => {
+    const secs = snap.seconds.slice( -WINDOW_SECONDS );
+    lastSeconds = secs;
+    const labels = secs.map( ( s ) => s.second );
+    liveUnit = snap.config.rateUnit;
+    const idx = liveUnit === 'records' ? 0 : 1;
+    const quota = liveUnit === 'records' ? snap.config.quotaRps : snap.config.quotaMiBps;
+    $( 'liveTitle' ).textContent = liveUnit === 'records' ? 'Records per second, by outcome' : 'Bytes per second, by outcome';
+    bytesChart.options.scales.y.title.text = unitText();
+    bytesChart.data.labels = labels;
+    for ( const ds of bytesChart.data.datasets ) ds.data = secs.map( ( s ) => ( ds.key === 'quota' ? quota : s[ LIVE_FIELDS[ ds.key ][ idx ] ] ) );
+    bytesChart.update();
+    shareChart.data.labels = labels;
+    shareChart.data.datasets[ 0 ].data = secs.map( ( s ) => {
+        const n = s.acceptedRecords + s.throttledRecords + s.otherFailedRecords;
+        return n ? ( s.throttledRecords / n ) * 100 : null;
+    } );
+    shareChart.update();
+};
+
+// ---------- tiles + totals ----------
+const renderTiles = ( snap ) => {
+    const last = snap.seconds.slice( -5 );
+    const avg = ( k ) => ( last.length ? last.reduce( ( a, s ) => a + s[ k ], 0 ) / last.length : null );
+    const recs = last.reduce( ( a, s ) => a + s.acceptedRecords + s.throttledRecords + s.otherFailedRecords, 0 );
+    const thr = last.reduce( ( a, s ) => a + s.throttledRecords, 0 );
+    const p95s = last.map( ( s ) => s.p95 ).filter( ( v ) => v != null );
+
+    const byRecords = snap.config.rateUnit === 'records';
+    const apiName = snap.config.api === 'putRecord' ? 'PutRecord' : `PutRecordBatch · ${ snap.recordsPerCall } records/call`;
+    if ( byRecords ) {
+        $( 'tTarget' ).textContent = fmtInt( snap.running ? snap.currentTargetRps : snap.config.targetRps );
+        $( 'tTargetS' ).textContent = `records/s · ${ apiName }`;
+        $( 'tSent' ).textContent = fmtInt( avg( 'sentRecords' ) );
+        $( 'tAccepted' ).textContent = fmtInt( avg( 'acceptedRecords' ) );
+        $( 'tAcceptedS' ).textContent = `records/s · ${ fmt( avg( 'acceptedMiBps' ) ) } MiB/s`;
+    } else {
+        $( 'tTarget' ).textContent = fmt( snap.running ? snap.currentTargetMiBps : snap.config.targetMiBps );
+        $( 'tTargetS' ).textContent = `MiB/s · ${ apiName }`;
+        $( 'tSent' ).textContent = fmt( avg( 'sentMiBps' ) );
+        $( 'tAccepted' ).textContent = fmt( avg( 'acceptedMiBps' ) );
+        $( 'tAcceptedS' ).textContent = `MiB/s · ${ fmtInt( avg( 'acceptedRecords' ) ) } rec/s`;
+    }
+    const sentShare = byRecords
+        ? ( avg( 'targetRps' ) ? avg( 'sentRecords' ) / avg( 'targetRps' ) : null )
+        : ( avg( 'targetMiBps' ) ? avg( 'sentMiBps' ) / avg( 'targetMiBps' ) : null );
+    const capHit = last.some( ( s ) => s.capBlocked );
+    $( 'tSentS' ).textContent = `${ byRecords ? 'records/s' : 'MiB/s' } · ${ fmt( avg( 'calls' ), 0 ) } calls/s`
+        + ( snap.running && sentShare != null ? ` · ${ fmt( sentShare * 100, 0 ) }% of target` : '' )
+        + ( snap.running && capHit ? ' · in-flight cap hit, raise Max in-flight' : '' );
+    $( 'tSent' ).parentElement.classList.toggle( 'alert', Boolean( snap.running && sentShare != null && sentShare < 0.95 ) );
+    const share = recs ? ( thr / recs ) * 100 : null;
+    $( 'tThrottled' ).textContent = share == null ? '–' : `${ fmt( share, 1 ) }%`;
+    $( 'tThrottledS' ).textContent = `of records · ${ fmtInt( thr / Math.max( 1, last.length ) ) } rec/s`;
+    $( 'tThrottledTile' ).classList.toggle( 'alert', share > 0 );
+    $( 'tLatency' ).textContent = p95s.length ? fmtInt( Math.max( ...p95s ) ) : '–';
+    $( 'tInFlight' ).textContent = snap.running ? snap.inFlight : '–';
+    $( 'tInFlightS' ).textContent = `calls · cap ${ snap.config.maxInFlight }${ snap.retryQueue ? ` · ${ fmtInt( snap.retryQueue ) } queued to resend` : '' }`;
+
+    const t = snap.totals;
+    $( 'runIdText' ).textContent = snap.runId ? `${ snap.runId } · ${ fmt( snap.elapsedSec, 0 ) } s` : '';
+    if ( !t ) { $( 'totalsTable' ).innerHTML = '<tr><td class="hint">No run yet.</td></tr>'; return; }
+    const MiB = 1024 * 1024;
+    const pct = ( a, b ) => ( b ? `${ fmt( ( a / b ) * 100, 1 ) }%` : '–' );
+    $( 'totalsTable' ).innerHTML = `
+        <tr><th>Calls</th><th>Records sent</th><th>Accepted</th><th>Throttled</th><th>Other failed</th><th>Whole-call errors</th><th>Resent</th><th>MiB sent</th><th>MiB accepted</th><th>Avg accepted MiB/s</th></tr>
+        <tr><td>${ fmtInt( t.calls ) }</td><td>${ fmtInt( t.sentRecords ) }</td><td>${ fmtInt( t.acceptedRecords ) }</td>
+        <td class="${ t.throttledRecords ? 'hot' : '' }">${ fmtInt( t.throttledRecords ) } (${ pct( t.throttledRecords, t.sentRecords ) })</td>
+        <td>${ fmtInt( t.otherFailedRecords ) }</td><td>${ fmtInt( t.callErrors ) }</td><td>${ fmtInt( t.retriedRecords ) }</td>
+        <td>${ fmt( t.sentBytes / MiB ) }</td><td>${ fmt( t.acceptedBytes / MiB ) }</td><td>${ fmt( snap.elapsedSec ? t.acceptedBytes / MiB / snap.elapsedSec : null, 3 ) }</td></tr>`;
+};
+
+const renderStatus = ( snap ) => {
+    $( 'credText' ).textContent = snap.credentials.source === 'env' && !snap.credentials.envKeysPresent
+        ? 'no keys in .env yet'
+        : snap.credentials.description;
+    $( 'credBadge' ).classList.toggle( 'err', snap.credentials.source === 'env' && !snap.credentials.envKeysPresent );
+    $( 'runBadge' ).classList.toggle( 'live', snap.running );
+    $( 'runText' ).textContent = snap.running
+        ? `running · ${ fmt( snap.elapsedSec, 0 ) } / ${ snap.config.maxDurationSec } s`
+        : snap.stopReason ? `stopped · ${ snap.stopReason }` : 'idle';
+    $( 'startBtn' ).disabled = snap.running;
+    $( 'stopBtn' ).disabled = !snap.running;
+    $( 'log' ).innerHTML = snap.events.map( ( e ) =>
+        `<div class="${ e.level }"><time>${ new Date( e.at ).toLocaleTimeString() }</time>${ e.message.replace( /</g, '&lt;' ) }</div>` ).join( '' );
+};
+
+// ---------- CloudWatch ----------
+const MiB_ = 1024 * 1024;
+const CW_RANGE_KEY = 'firehose-lab-cw-range';
+let cwRange = { kind: 'relative', minutes: 30 };
+try { const saved = JSON.parse( localStorage.getItem( CW_RANGE_KEY ) ); if ( saved?.kind ) cwRange = saved; } catch {}
+
+const toLocalInput = ( ms ) => new Date( ms - new Date( ms ).getTimezoneOffset() * 60_000 ).toISOString().slice( 0, 16 );
+const fmtWhen = ( ms, withDate ) => new Date( ms ).toLocaleString( [], withDate
+    ? { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }
+    : { hour: '2-digit', minute: '2-digit' } );
+
+const syncRangeControls = () => {
+    $( 'cwRange' ).value = cwRange.kind === 'custom' ? 'custom' : String( cwRange.minutes );
+    $( 'cwCustom' ).hidden = cwRange.kind !== 'custom';
+    if ( cwRange.kind === 'custom' ) { $( 'cwFrom' ).value = toLocalInput( cwRange.from ); $( 'cwTo' ).value = toLocalInput( cwRange.to ); }
+};
+const setRange = ( r ) => {
+    cwRange = r;
+    try { localStorage.setItem( CW_RANGE_KEY, JSON.stringify( r ) ); } catch {}
+    syncRangeControls();
+    loadCloudwatch();
+};
+$( 'cwRange' ).onchange = ( e ) => {
+    if ( e.target.value === 'custom' ) {
+        const to = Date.now();
+        cwRange = { kind: 'custom', from: to - ( cwRange.minutes || 60 ) * 60_000, to };
+        syncRangeControls();
+        return;                                                    // waits for Apply
+    }
+    setRange( { kind: 'relative', minutes: Number( e.target.value ) } );
+};
+$( 'cwApply' ).onclick = () => {
+    const from = new Date( $( 'cwFrom' ).value ).getTime();
+    const to = new Date( $( 'cwTo' ).value ).getTime();
+    if ( !( from < to ) ) { $( 'cwMsg' ).textContent = 'Pick a "from" time earlier than "to".'; return; }
+    setRange( { kind: 'custom', from, to } );
+};
+syncRangeControls();
+
+let lastCw = null;
+const renderCloudwatch = ( data ) => {
+    lastCw = data;
+    const { rows, period, start, end } = data;
+    const byRecords = config.rateUnit === 'records';
+    const byTs = new Map( rows.map( ( r ) => [ r.minute, r ] ) );
+    const withDate = end - start > 20 * 3600_000;
+    // Firehose publishes the limit metrics only every few minutes: carry the last value forward.
+    const firstOf = ( k ) => rows.find( ( r ) => r[ k ] != null )?.[ k ] ?? null;
+    let limit = firstOf( 'bytesPerSecondLimit' );
+    let callLimit = firstOf( 'putRequestsPerSecondLimit' );
+    let recordLimit = firstOf( 'recordsPerSecondLimit' );
+    cwBuckets = [];
+    for ( let t = start; t < end; t += period * 1000 ) {
+        const r = byTs.get( t ) || {};
+        if ( r.bytesPerSecondLimit != null ) limit = r.bytesPerSecondLimit;
+        if ( r.putRequestsPerSecondLimit != null ) callLimit = r.putRequestsPerSecondLimit;
+        if ( r.recordsPerSecondLimit != null ) recordLimit = r.recordsPerSecondLimit;
+        const inBytes = r.incomingBytes ?? 0;
+        const inRecs = r.incomingRecords ?? 0;
+        const thr = r.throttledRecords ?? 0;
+        const avgRec = inRecs ? inBytes / inRecs : config.recordBytes;
+        cwBuckets.push( {
+            t, period, inBytes, inRecs, thr, calls: r.incomingPutRequests ?? 0
+            , label: fmtWhen( t, withDate )
+            , title: `${ fmtWhen( t, true ) } · ${ period >= 3600 ? `${ period / 3600 } h` : `${ period / 60 } min` } bucket`
+            , acceptedMiBps: inBytes / period / MiB_
+            , throttledMiBps: ( thr * avgRec ) / period / MiB_
+            , limitMiBps: limit != null ? limit / MiB_ : null
+            , callLimit
+            , recordLimit
+            , acceptedRps: inRecs / period
+            , throttledRps: thr / period
+            , runs: savedRuns.filter( ( run ) => run.streamName === config.streamName && run.startedAt < t + period * 1000 && run.endedAt >= t )
+        } );
+    }
+
+    cwChart.data.labels = cwBuckets.map( ( b ) => b.label );
+    // In records/s the reference line is the call limit (what PutRecord hits first); the
+    // 100k records/s limit would flatten the chart, so it's only in the tooltip.
+    const showCallLimit = byRecords && config.api === 'putRecord';
+    cwChart.data.datasets[ 0 ].data = cwBuckets.map( ( b ) => ( byRecords ? b.acceptedRps : b.acceptedMiBps ) );
+    cwChart.data.datasets[ 1 ].data = cwBuckets.map( ( b ) => ( byRecords ? b.throttledRps : b.throttledMiBps ) );
+    cwChart.data.datasets[ 2 ].data = cwBuckets.map( ( b ) => ( byRecords ? ( showCallLimit ? b.callLimit : null ) : b.limitMiBps ) );
+    cwChart.data.datasets[ 1 ].label = byRecords ? 'Throttled records' : 'Throttled (est.)';
+    cwChart.data.datasets[ 2 ].label = byRecords ? 'Call limit' : 'Byte limit';
+    cwChart.options.scales.y.title.text = byRecords ? 'records/s' : 'MiB/s';
+    $( 'cwThrLabel' ).textContent = cwChart.data.datasets[ 1 ].label;
+    $( 'cwLimitLabel' ).textContent = byRecords ? ( showCallLimit ? 'Call limit (PutRecord: 1 record = 1 call)' : 'No line: record limit is 100k/s' ) : 'Byte limit';
+    cwChart.update();
+
+    const totalThr = cwBuckets.reduce( ( a, b ) => a + b.thr, 0 );
+    const totalIn = cwBuckets.reduce( ( a, b ) => a + b.inBytes, 0 );
+    $( 'cwHint' ).textContent = `${ fmtWhen( start, true ) } – ${ fmtWhen( end, true ) } · ${ period >= 3600 ? `${ period / 3600 }-hour` : `${ period / 60 }-minute` } buckets · `
+        + `${ fmt( totalIn / MiB_, 0 ) } MiB accepted, ${ fmtInt( totalThr ) } records throttled. `
+        + ( byRecords ? '' : 'Throttled MiB/s = throttled records × that bucket\'s average record size. ' )
+        + 'A bucket a run only partly covered reads low; the newest 1–3 may still be filling in.';
+
+    const active = cwBuckets.filter( ( b ) => b.inBytes || b.thr ).reverse();
+    $( 'cwTable' ).innerHTML = !active.length
+        ? '<tr><td class="hint">No traffic in this timeframe.</td></tr>'
+        : `<tr><th>Bucket</th><th>MiB received</th><th>Accepted MiB/s</th><th>Throttled records</th><th>Throttled MiB/s (est.)</th><th>Records/s</th><th>Put calls/s</th><th>Byte limit MiB/s</th><th>Call limit/s</th></tr>`
+          + active.map( ( b ) => `<tr>
+                <td>${ fmtWhen( b.t, withDate ) }</td>
+                <td>${ fmt( b.inBytes / MiB_, 0 ) }</td>
+                <td>${ fmt( b.acceptedMiBps, 3 ) }</td>
+                <td class="${ b.thr ? 'hot' : '' }">${ fmtInt( b.thr ) }</td>
+                <td>${ fmt( b.throttledMiBps, 3 ) }</td>
+                <td>${ fmtInt( b.inRecs / b.period ) }</td>
+                <td>${ fmt( b.calls / b.period, 1 ) }</td>
+                <td>${ fmt( b.limitMiBps, 2 ) }</td>
+                <td>${ fmtInt( b.callLimit ) }</td></tr>` ).join( '' );
+
+    if ( !byRecords && limit && Math.abs( limit / MiB_ - config.quotaMiBps ) > 0.01 ) {
+        $( 'cwMsg' ).style.color = 'var(--text-secondary)';
+        $( 'cwMsg' ).textContent = `CloudWatch reports a byte limit of ${ fmt( limit / MiB_ ) } MiB/s for this stream; the quota line on the live chart is set to ${ fmt( config.quotaMiBps ) }.`;
+    }
+};
+
+let cwLoading = false;
+const loadCloudwatch = async () => {
+    if ( !config?.streamName || cwLoading ) return;
+    cwLoading = true;
+    $( 'cwMsg' ).textContent = '';
+    try {
+        const q = cwRange.kind === 'custom' ? `from=${ cwRange.from }&to=${ cwRange.to }` : `minutes=${ cwRange.minutes }`;
+        renderCloudwatch( await api( 'GET', `/api/cloudwatch?${ q }&stream=${ encodeURIComponent( config.streamName ) }` ) );
+    } catch ( e ) { $( 'cwMsg' ).style.color = ''; $( 'cwMsg' ).textContent = e.message; }
+    finally { cwLoading = false; }
+};
+$( 'cwRefresh' ).onclick = loadCloudwatch;
+setInterval( () => { if ( cwRange.kind === 'relative' ) loadCloudwatch(); }, 30_000 );
+
+// ---------- past runs ----------
+let savedRuns = [];
+// Runs saved before PutRecord support have no api/rateUnit: they were PutRecordBatch in MiB/s.
+const runRateText = ( r ) => {
+    const st = r.settings;
+    const api = st.api === 'putRecord' ? 'PutRecord' : 'Batch';
+    const rate = st.rateUnit === 'records'
+        ? ( st.rampEnabled ? `ramp ${ fmtInt( st.rampFromRps ) }→${ fmtInt( st.rampToRps ) } rec/s over ${ st.rampSeconds } s` : `${ fmtInt( r.peakTargetRps ?? st.targetRps ) } rec/s` )
+        : ( st.rampEnabled ? `ramp ${ fmt( st.rampFromMiBps, 1 ) }→${ fmt( st.rampToMiBps, 1 ) } MiB/s over ${ st.rampSeconds } s` : `${ fmt( r.peakTargetMiBps || st.targetMiBps, 2 ) } MiB/s` );
+    return `${ api }, ${ rate }, ${ st.pacing }`;
+};
+
+const renderRuns = () => {
+    if ( !savedRuns.length ) { $( 'runsTable' ).innerHTML = '<tr><td class="hint">No saved runs yet. Runs are saved when they stop.</td></tr>'; return; }
+    $( 'runsTable' ).innerHTML = `<tr><th>Started</th><th>Duration</th><th>Stream</th><th>Rate</th><th>Peak sent</th><th>MiB sent</th><th>Accepted</th><th>Throttled records</th><th>Stopped</th><th></th></tr>`
+        + savedRuns.map( ( r, i ) => {
+            const t = r.totals || {};
+            return `<tr class="${ r.streamName === config?.streamName ? '' : 'other-stream' }">
+                <td>${ fmtWhen( r.startedAt, true ) }</td>
+                <td>${ fmt( ( r.endedAt - r.startedAt ) / 1000, 0 ) } s</td>
+                <td>${ r.streamName }</td>
+                <td>${ runRateText( r ) }</td>
+                <td>${ r.peakSentRps != null ? `${ fmtInt( r.peakSentRps ) } rec/s · ` : '' }${ fmt( r.peakSentMiBps, 2 ) } MiB/s</td>
+                <td>${ fmt( ( t.sentBytes || 0 ) / MiB_, 0 ) }</td>
+                <td>${ t.sentRecords ? `${ fmt( ( t.acceptedRecords / t.sentRecords ) * 100, 1 ) }%` : '–' }</td>
+                <td class="${ t.throttledRecords ? 'hot' : '' }">${ fmtInt( t.throttledRecords || 0 ) }</td>
+                <td style="text-align:left;max-width:220px;overflow:hidden;text-overflow:ellipsis" title="${ ( r.stopReason || '' ).replace( /"/g, '&quot;' ) }">${ ( r.stopReason || '' ).replace( /</g, '&lt;' ) }</td>
+                <td><button data-run="${ i }">View</button></td></tr>`;
+        } ).join( '' );
+};
+$( 'runsTable' ).addEventListener( 'click', ( e ) => {
+    const r = savedRuns[ Number( e.target.dataset.run ) ];
+    if ( !r ) return;
+    if ( r.streamName !== config.streamName ) {
+        if ( lastSnap?.running ) { $( 'cwMsg' ).textContent = `That run used ${ r.streamName }. Stop the current run to switch streams.`; return; }
+        config.streamName = r.streamName;
+        pushConfig( { streamName: r.streamName } );
+        fillForm( config );
+    }
+    // a little either side, so the ramp-up and tail are visible
+    setRange( { kind: 'custom', from: r.startedAt - 3 * 60_000, to: r.endedAt + 4 * 60_000 } );
+    $( 'cwPanel' ).scrollIntoView( { behavior: 'smooth', block: 'start' } );
+} );
+const loadRuns = async () => {
+    try { savedRuns = ( await api( 'GET', '/api/runs' ) ).runs; renderRuns(); } catch {}
+};
+
+// ---------- live stream ----------
+let firstSnapshot = true;
+let lastSnap = null;
+const es = new EventSource( '/api/events' );
+es.onmessage = ( ev ) => {
+    const snap = JSON.parse( ev.data );
+    if ( lastSnap?.running && !snap.running ) { setTimeout( loadRuns, 500 ); setTimeout( loadRuns, 12_000 ); }
+    lastSnap = snap;
+    if ( firstSnapshot ) {
+        config = { ...snap.config };
+        fillForm( config, true );
+        firstSnapshot = false;
+        loadRuns();
+        if ( snap.credentials.source === 'profile' || snap.credentials.envKeysPresent ) loadStreams();
+        loadCloudwatch();
+    } else if ( snap.config.credentialSource !== config.credentialSource ) {
+        config.credentialSource = snap.config.credentialSource;
+        fillForm( config );
+    }
+    renderStatus( snap );
+    renderTiles( snap );
+    renderCharts( snap );
+};
+es.onerror = () => { $( 'runText' ).textContent = 'server unreachable'; };
+</script>
+</body>
+</html>

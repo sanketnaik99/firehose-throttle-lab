@@ -1,0 +1,16 @@
+node_modules/
+
+# Secrets — keys live only in .env
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Local run history (stream names, account data)
+runs.json
+
+# OS / editor / logs
+.DS_Store
+*.log
+.claude/settings.local.json
