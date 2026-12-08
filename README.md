@@ -1,5 +1,7 @@
 # Firehose throttle lab
 
+[Firehose Throttle Lab Dashboard](./firehose-throttle-lab.png)
+
 A local dashboard that sends synthetic rows to an Amazon Data Firehose **Direct PUT** stream at a rate you control, so you can watch how and when the stream throttles. Live per-second results, CloudWatch history and past runs appear side by side.
 
 It was built to size the rate limiting for an event pipeline that writes to Iceberg through Firehose. The payloads match that pipeline's row shape, but any Direct PUT stream works.
